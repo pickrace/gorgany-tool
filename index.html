@@ -218,6 +218,13 @@
 
     <div class="builder" id="faqPanel" style="display:none">
 
+      <div class="seg faq-mode" id="faqModeSeg">
+        <button type="button" class="seg-btn active" data-fm="one" onclick="faqSetMode('one')">Одна сторінка</button>
+        <button type="button" class="seg-btn" data-fm="batch" onclick="faqSetMode('batch')">Пакетом з документа</button>
+      </div>
+
+      <div class="faq-wrap" id="faqOne">
+
       <div class="section-card" id="fsec1">
         <div class="section-head" onclick="toggleSection('fsec1')">
           <div class="section-num">1</div>
@@ -304,6 +311,52 @@
             <pre class="output-pre output-empty" id="faqOutputJson">HTML-блок і JSON-LD зʼявляться разом</pre>
           </div>
         </div>
+      </div>
+
+      </div>
+
+      <div class="faq-wrap" id="faqBatch" hidden>
+
+        <div class="section-card" id="fbsec1">
+          <div class="section-head" onclick="toggleSection('fbsec1')">
+            <div class="section-num">1</div>
+            <span class="section-name">Документ</span>
+            <span class="section-desc">.docx, .md або вставка тексту</span>
+            <span class="section-chevron">›</span>
+          </div>
+          <div class="section-body">
+            <div class="tip"><b>Формат:</b> заголовок категорії «Назва UA / Назва RU» · під ним рядок <b>UA</b> або <b>RU</b>
+              (можна з посиланням: «UA · https://…») · питання — заголовки рівнем нижче, відповіді — абзаци під ними ·
+              заголовки вище за категорію (напр. «Березень · ч.2») стають групами</div>
+            <div class="faq-actions">
+              <label class="copy-btn fb-file">Обрати файл<input type="file" accept=".docx,.md,.markdown,.txt" onchange="fbFile(this)" hidden></label>
+              <span class="status-msg" id="fbStatusMsg"></span>
+            </div>
+            <textarea id="fbText" rows="5" placeholder="…або встав сюди Markdown документа"></textarea>
+            <div class="faq-actions">
+              <button class="gen-btn gen-btn-sm" onclick="fbParseText()">Розібрати</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-card" id="fbResult" hidden>
+          <div class="section-head static">
+            <div class="section-num">2</div>
+            <span class="section-name">Блоки</span>
+            <span class="section-desc" id="fbStats"></span>
+          </div>
+          <div class="section-body">
+            <div class="tip">Для кожної сторінки — два блоки: <b>Назва</b>, <b>ID</b> і <b>Код</b> копіюються в Content → Elements →
+              Blocks · Store View обирай за мовою · identifier однаковий для UA і RU</div>
+            <div class="faq-actions">
+              <button class="copy-btn" onclick="fbDownload()">Завантажити все .txt</button>
+              <button class="copy-btn" onclick="fbResetDone()">Зняти позначки</button>
+              <button class="copy-btn" onclick="fbClear()">Очистити</button>
+            </div>
+            <div id="fbList"></div>
+          </div>
+        </div>
+
       </div>
 
     </div>

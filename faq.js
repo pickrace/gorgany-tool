@@ -22,8 +22,10 @@ function faqSlugify(raw) {
 const faqEscHtml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const faqParagraphs = a => a.split(/\n+/).map(s => s.trim()).filter(Boolean);
 
-function buildFaqHtml(items) {
-  const L = ['<section class="faq">', '  <h2>Питання та відповіді</h2>'];
+const FAQ_TITLES = { ua: 'Питання та відповіді', ru: 'Вопросы и ответы' };
+
+function buildFaqHtml(items, lang) {
+  const L = ['<section class="faq">', `  <h2>${FAQ_TITLES[lang] || FAQ_TITLES.ua}</h2>`];
   items.forEach((it, i) => {
     const n = i + 1;
     L.push(`  <!-- ПОЧАТОК ПИТАННЯ №${n} -->`);
@@ -263,6 +265,297 @@ function clearFaqHistory() {
   renderFaqHistory();
 }
 
+const FB_STORE = { ua: 'Ukrainian', ru: 'Russian' };
+const FB_MAMMOTH = 'https://cdn.jsdelivr.net/npm/mammoth@1.13.1/mammoth.browser.min.js';
+let fbPages = [];
+
+function faqSetMode(mode) {
+  const batch = mode === 'batch';
+  $('faqOne').hidden = batch;
+  $('faqBatch').hidden = !batch;
+  document.querySelectorAll('#faqModeSeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.fm === mode));
+  localStorage.setItem('faqMode', mode);
+}
+
+const fbPlain = s => s.replace(/\*\*|__/g, '').replace(/\s+/g, ' ').trim();
+
+function fbTokensFromMd(text) {
+  const out = [];
+  let buf = [];
+  const flush = () => {
+    if (!buf.length) return;
+    const raw = buf.join(' ');
+    const link = raw.match(/\]\((https?:\/\/[^)\s]+)\)/) || raw.match(/https?:\/\/[^\s)]+/);
+    out.push({ h: 0, text: fbPlain(raw.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')), href: link ? (link[1] || link[0]) : '' });
+    buf = [];
+  };
+  text.replace(/\r/g, '').split('\n').forEach(line => {
+    const m = line.match(/^\s*(#{1,6})\s+(.*)$/);
+    if (m) {
+      flush();
+      out.push({ h: m[1].length, text: fbPlain(m[2].replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')), href: '' });
+    } else if (line.trim()) {
+      buf.push(line.trim().replace(/^[-*]\s+/, ''));
+    } else {
+      flush();
+    }
+  });
+  flush();
+  return out;
+}
+
+function fbTokensFromHtml(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out = [];
+  doc.body.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li').forEach(el => {
+    const text = fbPlain(el.textContent || '');
+    if (!text) return;
+    const a = el.querySelector('a[href^="http"]');
+    const h = /^H\d$/.test(el.tagName) ? +el.tagName[1] : 0;
+    out.push({ h, text, href: a ? a.getAttribute('href') : '' });
+  });
+  return out;
+}
+
+function fbLangOf(tok) {
+  const m = tok.text.match(/^(UA|RU|УКР|РУС)\b\s*(?:[·:|\-–—]\s*(.*))?$/i);
+  if (!m) return null;
+  const rest = (m[2] || '').trim();
+  const url = tok.href || (rest.match(/https?:\/\/\S+/) || [''])[0];
+  if (rest && !url) return null;
+  return { lang: /^(RU|РУС)/i.test(m[1]) ? 'ru' : 'ua', url };
+}
+
+function fbBuild(tokens) {
+  const levels = {};
+  tokens.forEach((t, i) => {
+    if (!t.h || fbLangOf(t)) return;
+    const next = tokens[i + 1];
+    if (next && fbLangOf(next)) levels[t.h] = (levels[t.h] || 0) + 1;
+  });
+  const catLevel = +(Object.keys(levels).sort((a, b) => levels[b] - levels[a])[0] || 3);
+  const pages = [];
+  let group = '', cat = '', page = null, q = null;
+  tokens.forEach(t => {
+    const lang = fbLangOf(t);
+    if (lang) {
+      if (!cat) return;
+      const names = cat.split(/\s+\/\s+/);
+      page = { group, ua: names[0], ru: names[1] || names[0], lang: lang.lang, url: lang.url, items: [], done: {} };
+      pages.push(page);
+      q = null;
+      return;
+    }
+    if (t.h && t.h < catLevel) { group = t.text; cat = ''; page = null; q = null; return; }
+    if (t.h === catLevel) { cat = t.text; page = null; q = null; return; }
+    if (!page) return;
+    if (t.h) { q = { q: t.text, a: [] }; page.items.push(q); return; }
+    if (q) q.a.push(t.text);
+  });
+  pages.forEach(p => {
+    p.items = p.items.map(it => ({ q: it.q, a: it.a.join('\n') })).filter(it => it.q && it.a);
+    p.base = faqSlugify(p.ua);
+  });
+  return pages;
+}
+
+function fbLoadMammoth() {
+  if (window.mammoth) return Promise.resolve(window.mammoth);
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = FB_MAMMOTH;
+    s.onload = () => res(window.mammoth);
+    s.onerror = () => rej(new Error('mammoth'));
+    document.head.appendChild(s);
+  });
+}
+
+function fbStatus(msg) {
+  const el = $('fbStatusMsg');
+  el.textContent = msg;
+  if (msg) setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 5000);
+}
+
+async function fbFile(input) {
+  const f = input.files[0];
+  input.value = '';
+  if (!f) return;
+  try {
+    if (/\.docx$/i.test(f.name)) {
+      fbStatus('Читаю .docx…');
+      const m = await fbLoadMammoth();
+      const r = await m.convertToHtml({ arrayBuffer: await f.arrayBuffer() });
+      fbApply(fbTokensFromHtml(r.value), f.name);
+    } else {
+      fbApply(fbTokensFromMd(await f.text()), f.name);
+    }
+  } catch (e) {
+    fbStatus('Не вдалося прочитати файл');
+  }
+}
+
+function fbParseText() {
+  const text = $('fbText').value;
+  if (!text.trim()) return fbStatus('Встав текст документа');
+  const tokens = /<h[1-6][\s>]/i.test(text) ? fbTokensFromHtml(text) : fbTokensFromMd(text);
+  fbApply(tokens, 'вставка');
+}
+
+function fbApply(tokens, src) {
+  const pages = fbBuild(tokens);
+  if (!pages.length) return fbStatus('Не знайшов жодної категорії з позначкою UA / RU');
+  fbPages = pages;
+  fbSave();
+  fbRender();
+  $('fbText').value = '';
+  fbStatus(`${src}: ${pages.length} сторінок`);
+}
+
+function fbSave() {
+  localStorage.setItem('faqBatch', JSON.stringify(fbPages));
+}
+
+function fbTitle(p, kind) {
+  return `[${p.lang.toUpperCase()}] ${p.ua} ${kind.toUpperCase()}`;
+}
+
+function fbId(p, kind) {
+  return `${p.base || '…'}-faq-${kind}`;
+}
+
+function fbCode(p, kind) {
+  return kind === 'html' ? buildFaqHtml(p.items, p.lang) : buildFaqJson(p.items);
+}
+
+function fbDupKeys() {
+  const seen = {}, dup = new Set();
+  fbPages.forEach(p => {
+    const k = p.lang + ':' + p.base;
+    if (seen[k]) dup.add(k);
+    seen[k] = 1;
+  });
+  return dup;
+}
+
+function fbRender() {
+  const list = $('fbList');
+  const wrap = $('fbResult');
+  if (!fbPages.length) { wrap.hidden = true; list.innerHTML = ''; return; }
+  wrap.hidden = false;
+  const dup = fbDupKeys();
+  let group = null;
+  list.innerHTML = fbPages.map((p, i) => {
+    let head = '';
+    if (p.group !== group) {
+      group = p.group;
+      head = group ? `<div class="fb-group">${esc(group)}</div>` : '';
+    }
+    if (!p.items.length) {
+      return head + `
+        <div class="fb-card fb-empty">
+          <div class="fb-head">
+            <span class="fb-lang">${p.lang.toUpperCase()}</span>
+            <span class="fb-name">${esc(p.lang === 'ru' ? p.ru : p.ua)}</span>
+            <span class="fb-meta">FAQ у документі немає</span>
+          </div>
+        </div>`;
+    }
+    const n = p.items.length;
+    const warns = [];
+    if (dup.has(p.lang + ':' + p.base)) warns.push('identifier повторюється');
+    if (n === 1) warns.push('лише 1 питання');
+    const allDone = p.done.html && p.done.json;
+    const block = kind => `
+      <div class="fb-block${p.done[kind] ? ' is-done' : ''}">
+        <span class="fb-kind">${kind.toUpperCase()}</span>
+        <div class="id-chip fb-chip"><code>${esc(fbTitle(p, kind))}</code><button class="copy-btn copy-btn-sm" data-fb="title" data-i="${i}" data-k="${kind}">Назва</button></div>
+        <div class="id-chip fb-chip"><code>${esc(fbId(p, kind))}</code><button class="copy-btn copy-btn-sm" data-fb="id" data-i="${i}" data-k="${kind}">ID</button></div>
+        <button class="gen-btn gen-btn-sm" data-fb="code" data-i="${i}" data-k="${kind}">Код</button>
+        <label class="toggle-label fb-check"><input type="checkbox" data-fb="done" data-i="${i}" data-k="${kind}" ${p.done[kind] ? 'checked' : ''}> створено</label>
+      </div>`;
+    return head + `
+      <div class="fb-card${allDone ? ' done' : ''}">
+        <div class="fb-head">
+          <span class="fb-lang">${p.lang.toUpperCase()}</span>
+          <span class="fb-name">${esc(p.lang === 'ru' ? p.ru : p.ua)}</span>
+          <span class="fb-meta">${n} ${pluralPyt(n)} · Store View: ${FB_STORE[p.lang]}</span>
+          ${warns.map(w => `<span class="warn-pill">${w}</span>`).join('')}
+          <div class="spacer"></div>
+          ${p.url ? `<a class="link-btn" href="${esc(p.url)}" target="_blank" rel="noopener">сторінка ↗</a>` : ''}
+        </div>
+        <div class="fb-base">
+          <label>Основа identifier</label>
+          <input type="text" value="${esc(p.base)}" data-fb="base" data-i="${i}">
+        </div>
+        ${block('html')}
+        ${block('json')}
+      </div>`;
+  }).join('');
+  fbStats();
+}
+
+function fbStats() {
+  const live = fbPages.filter(p => p.items.length);
+  const total = live.length * 2;
+  const done = live.reduce((s, p) => s + (p.done.html ? 1 : 0) + (p.done.json ? 1 : 0), 0);
+  $('fbStats').textContent = `${live.length} сторінок · ${done} з ${total} блоків створено`;
+}
+
+function fbClick(e) {
+  const btn = e.target.closest('button[data-fb]');
+  if (!btn) return;
+  const p = fbPages[+btn.dataset.i];
+  const kind = btn.dataset.k;
+  const text = btn.dataset.fb === 'title' ? fbTitle(p, kind)
+    : btn.dataset.fb === 'id' ? fbId(p, kind)
+      : fbCode(p, kind);
+  navigator.clipboard.writeText(text).then(() => flashBtn(btn, '✓'));
+}
+
+function fbChange(e) {
+  const el = e.target;
+  if (!el.dataset || !el.dataset.fb) return;
+  const p = fbPages[+el.dataset.i];
+  if (el.dataset.fb === 'done') {
+    p.done[el.dataset.k] = el.checked;
+    fbSave();
+    fbRender();
+  } else if (el.dataset.fb === 'base') {
+    const base = faqSlugify(el.value);
+    fbPages.forEach(x => { if (x.group === p.group && x.ua === p.ua) x.base = base; });
+    fbSave();
+    fbRender();
+  }
+}
+
+function fbResetDone() {
+  fbPages.forEach(p => { p.done = {}; });
+  fbSave();
+  fbRender();
+}
+
+function fbClear() {
+  fbPages = [];
+  localStorage.removeItem('faqBatch');
+  fbRender();
+}
+
+function fbDownload() {
+  const parts = fbPages.filter(p => p.items.length).map(p => ['html', 'json'].map(k =>
+    `${fbTitle(p, k)}\n${fbId(p, k)}\nStore View: ${FB_STORE[p.lang]}\n\n${fbCode(p, k)}`
+  ).join('\n\n' + '-'.repeat(40) + '\n\n'));
+  download(new Blob([parts.join('\n\n' + '='.repeat(60) + '\n\n')], { type: 'text/plain;charset=utf-8' }), 'faq-blocks.txt');
+}
+
+function fbInit() {
+  try { fbPages = JSON.parse(localStorage.getItem('faqBatch') || '[]'); } catch (e) { fbPages = []; }
+  $('fbList').addEventListener('click', fbClick);
+  $('fbList').addEventListener('change', fbChange);
+  fbRender();
+  faqSetMode(localStorage.getItem('faqMode') === 'batch' ? 'batch' : 'one');
+}
+
 faqRender();
 renderFaqHistory();
 faqNameInput();
+fbInit();
